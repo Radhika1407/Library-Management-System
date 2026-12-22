@@ -1,0 +1,86 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+}
+
+.dashboard-main {
+  min-width: 0;
+}
+
+.dashboard-main table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .lms-sidebar {
+    width: 64px !important;
+  }
+
+  .lms-sidebar > div:first-child {
+    padding: 14px 8px !important;
+  }
+
+  .lms-sidebar > div:first-child > div:first-child {
+    justify-content: center;
+  }
+
+  .lms-sidebar > div:first-child > div:first-child > div:last-child,
+  .lms-sidebar .sidebar-caption,
+  .lms-sidebar .sidebar-label,
+  .lms-sidebar > div:last-child > div > div:last-child {
+    display: none;
+  }
+
+  .lms-sidebar > div:nth-child(2) {
+    padding: 8px 5px !important;
+  }
+
+  .lms-sidebar > div:nth-child(2) > div {
+    justify-content: center;
+    padding: 11px 0 !important;
+  }
+
+  .lms-sidebar > div:last-child {
+    padding: 10px 5px !important;
+  }
+
+  .lms-sidebar > div:last-child > div {
+    justify-content: center;
+    padding: 7px 0 !important;
+  }
+
+  .lms-sidebar > div:last-child > button {
+    padding: 9px 0 !important;
+    font-size: 0 !important;
+  }
+
+  .dashboard-main {
+    margin-left: 64px !important;
+    padding: 20px 14px !important;
+  }
+
+  .dashboard-main [style*="grid-template-columns"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .dashboard-main {
+    padding: 16px 10px !important;
+  }
+
+  .dashboard-main input,
+  .dashboard-main select,
+  .dashboard-main textarea {
+    max-width: 100%;
+  }
+}
