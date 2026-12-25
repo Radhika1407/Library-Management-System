@@ -17,6 +17,7 @@ import com.lms.library_management.repository.ReservationRepository;
 import com.lms.library_management.repository.ReviewRepository;
 import com.lms.library_management.repository.UserRepository;
 import com.lms.library_management.service.BorrowService;
+import com.lms.library_management.service.BookService;
 import com.lms.library_management.service.PaymentService;
 import com.lms.library_management.service.ReservationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +45,7 @@ class BusinessLogicIntegrationTests {
     @Autowired private BorrowService borrowService;
     @Autowired private ReservationService reservationService;
     @Autowired private PaymentService paymentService;
+    @Autowired private BookService bookService;
     @Autowired private BookRepository bookRepository;
     @Autowired private BorrowRepository borrowRepository;
     @Autowired private GenreRepository genreRepository;
@@ -133,34 +135,261 @@ class BusinessLogicIntegrationTests {
     }
 
     @Test
-    void lateReturnAssessesFineOnceAndRestoresInventoryOnlyOnce() {
-        Book book = saveBook("Return Rules", 2, 1);
-        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(3), 0);
+    void returnBeforeDueDateMarksReturnedWithoutFine() {
+        Book book = saveBook("Early Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().plusDays(1), 0);
 
-        assertThrows(CustomException.class, () -> borrowService.returnBook(borrow.getId(), "alice"));
-        Borrow assessed = borrowRepository.findById(borrow.getId()).orElseThrow();
-        assertEquals(15.0, assessed.getFineAmount());
-        assertFalse(assessed.isReturned());
-        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        Borrow returned = borrowService.returnBookAsAdmin(borrow.getId());
 
-        assertThrows(CustomException.class, () -> borrowService.returnBook(borrow.getId(), "alice"));
-        assertEquals(15.0, borrowRepository.findById(borrow.getId()).orElseThrow().getFineAmount());
-
-        Payment payment = paymentService.payFine(borrow.getId(), "CASH", "alice");
-        assertEquals("RECORDED", payment.getPaymentStatus());
-        assertEquals("CASH", payment.getPaymentMethod());
-        assertEquals(15.0, payment.getAmount());
-        assertTrue(borrowRepository.findById(borrow.getId()).orElseThrow().isFinePaid());
-        assertThrows(CustomException.class, () -> paymentService.payFine(borrow.getId(), "CASH", "alice"));
-        assertThrows(CustomException.class, () -> paymentService.payFine(borrow.getId(), "ONLINE", "alice"));
-        assertEquals(1, paymentRepository.count());
-
-        Borrow returned = borrowService.returnBook(borrow.getId(), "alice");
         assertTrue(returned.isReturned());
         assertEquals(LocalDate.now(), returned.getReturnDate());
-        assertEquals(2, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
-        assertThrows(CustomException.class, () -> borrowService.returnBook(borrow.getId(), "alice"));
-        assertEquals(2, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertEquals(0.0, returned.getFineAmount());
+        assertFalse(returned.isFinePaid());
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void returnOnDueDateDoesNotGenerateFine() {
+        Book book = saveBook("Due Date Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now(), 0);
+
+        Borrow returned = borrowService.returnBookAsAdmin(borrow.getId());
+
+        assertTrue(returned.isReturned());
+        assertEquals(LocalDate.now(), returned.getReturnDate());
+        assertEquals(0.0, returned.getFineAmount());
+        assertFalse(returned.isFinePaid());
+    }
+
+    @Test
+    void oneDayLateReturnAssessesFiveRupeesAndStillReturnsBook() {
+        assertLateReturnAssessedFine(1, 5.0);
+    }
+
+    @Test
+    void fiveDaysLateReturnAssessesTwentyFiveRupeesAndStillReturnsBook() {
+        assertLateReturnAssessedFine(5, 25.0);
+    }
+
+    @Test
+    void unpaidFineDoesNotBlockPhysicalReturnAndRemainsUnpaid() {
+        Book book = saveBook("Unpaid Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(2), 0);
+
+        Borrow returned = borrowService.returnBookAsAdmin(borrow.getId());
+
+        assertTrue(returned.isReturned());
+        assertEquals(10.0, returned.getFineAmount());
+        assertFalse(returned.isFinePaid());
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void duplicateReturnIsRejectedAndDoesNotRestoreInventoryTwice() {
+        Book book = saveBook("Duplicate Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().plusDays(1), 0);
+
+        borrowService.returnBookAsAdmin(borrow.getId());
+        assertThrows(CustomException.class, () -> borrowService.returnBookAsAdmin(borrow.getId()));
+
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertTrue(borrowRepository.findById(borrow.getId()).orElseThrow().isReturned());
+    }
+
+    @Test
+    void successfulReturnRestoresExactlyOneAvailableCopy() {
+        Book book = saveBook("Single Inventory Restoration", 4, 2);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().plusDays(1), 0);
+
+        borrowService.returnBookAsAdmin(borrow.getId());
+
+        assertEquals(3, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void adminCanPayAssessedFineAfterPhysicalReturn() {
+        Book book = saveBook("Pay After Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(3), 0);
+        assertThrows(CustomException.class, () -> paymentService.recordFinePayment(borrow.getId(), "CASH", "admin"));
+        assertEquals(0, paymentRepository.count());
+        borrowService.returnBookAsAdmin(borrow.getId());
+
+        Payment payment = paymentService.recordFinePayment(borrow.getId(), "CASH", "admin");
+
+        assertTrue(borrowRepository.findById(borrow.getId()).orElseThrow().isFinePaid());
+        assertEquals(15.0, payment.getAmount());
+        assertEquals("RECORDED", payment.getPaymentStatus());
+        assertEquals("CASH", payment.getPaymentMethod());
+        assertEquals("admin", payment.getRecordedBy());
+        assertEquals(15.0, payment.getAmount());
+    }
+
+    @Test
+    void paymentUsesStoredAssessedFineInsteadOfPaymentDate() {
+        Book book = saveBook("Stored Fine", 1, 1);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(5), 15.0);
+        borrow.setReturned(true);
+        borrow.setReturnDate(LocalDate.now().minusDays(2));
+        borrowRepository.save(borrow);
+
+        Payment paid = paymentService.recordFinePayment(borrow.getId(), "CASH", "admin");
+
+        assertEquals(15.0, paid.getAmount());
+        assertEquals(15.0, paymentRepository.findByBorrowId(borrow.getId()).orElseThrow().getAmount());
+    }
+
+    @Test
+    void paymentServiceRequiresReturnAndUsesTheStoredFine() {
+        Book book = saveBook("Cash Payment After Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(4), 0);
+
+        assertThrows(CustomException.class, () -> paymentService.recordFinePayment(borrow.getId(), "CASH", "admin"));
+        assertEquals(0, paymentRepository.count());
+
+        borrowService.returnBookAsAdmin(borrow.getId());
+        double assessedFine = borrowRepository.findById(borrow.getId()).orElseThrow().getFineAmount();
+        Payment payment = paymentService.recordFinePayment(borrow.getId(), "CASH", "admin");
+
+        assertEquals(assessedFine, payment.getAmount());
+        assertEquals("RECORDED", payment.getPaymentStatus());
+        assertEquals("CASH", payment.getPaymentMethod());
+        assertEquals("admin", payment.getRecordedBy());
+        assertEquals(assessedFine, borrowRepository.findById(borrow.getId()).orElseThrow().getFineAmount());
+    }
+
+    @Test
+    void adminCanManuallyRecordExternallyVerifiedOnlinePayment() {
+        Book book = saveBook("External Online Payment", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(2), 10.0);
+        borrow.setReturned(true);
+        borrow.setReturnDate(LocalDate.now());
+        borrowRepository.save(borrow);
+
+        Payment payment = paymentService.recordFinePayment(borrow.getId(), " online ", "admin");
+
+        assertEquals("ONLINE", payment.getPaymentMethod());
+        assertEquals("RECORDED", payment.getPaymentStatus());
+        assertEquals(10.0, payment.getAmount());
+        assertEquals("admin", payment.getRecordedBy());
+        assertTrue(borrowRepository.findById(borrow.getId()).orElseThrow().isFinePaid());
+    }
+
+    @Test
+    void duplicateFinePaymentIsRejected() {
+        Book book = saveBook("Duplicate Fine Payment", 1, 1);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(1), 5.0);
+        borrow.setReturned(true);
+        borrow.setReturnDate(LocalDate.now());
+        borrowRepository.save(borrow);
+
+        paymentService.recordFinePayment(borrow.getId(), "CASH", "admin");
+        assertThrows(CustomException.class, () -> paymentService.recordFinePayment(borrow.getId(), "ONLINE", "admin"));
+
+        assertEquals(1, paymentRepository.count());
+    }
+
+    @Test
+    void unpaidReturnedFineStillBlocksAnotherBorrow() {
+        saveUser("alice");
+        Book returnedBook = saveBook("Fine Blocking Return", 1, 0);
+        Borrow overdue = saveBorrow(returnedBook, "alice", LocalDate.now().minusDays(1), 0);
+        borrowService.returnBookAsAdmin(overdue.getId());
+        Book nextBook = saveBook("Next Borrow", 1, 1);
+
+        assertFalse(borrowRepository.findById(overdue.getId()).orElseThrow().isFinePaid());
+        assertThrows(CustomException.class, () -> borrowService.borrowBook(borrowRequest(nextBook, "alice")));
+        assertEquals(1, nextBook.getAvailableCopies());
+
+        paymentService.recordFinePayment(overdue.getId(), "CASH", "admin");
+        Borrow afterPayment = borrowService.borrowBook(borrowRequest(nextBook, "alice"));
+        assertEquals("alice", afterPayment.getUsername());
+        assertEquals(0, bookRepository.findById(nextBook.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void paymentDoesNotChangeReturnDateOrAssessedFine() {
+        Book book = saveBook("Payment Stability", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(4), 0);
+        Borrow returned = borrowService.returnBookAsAdmin(borrow.getId());
+        LocalDate assessedReturnDate = returned.getReturnDate();
+        double assessedFine = returned.getFineAmount();
+
+        paymentService.recordFinePayment(borrow.getId(), "CASH", "admin");
+
+        Borrow afterPayment = borrowRepository.findById(borrow.getId()).orElseThrow();
+        assertEquals(assessedReturnDate, afterPayment.getReturnDate());
+        assertEquals(assessedFine, afterPayment.getFineAmount());
+        assertTrue(afterPayment.isFinePaid());
+    }
+
+    @Test
+    void pendingFineSummaryExcludesFineAlreadyPaid() {
+        Borrow pending = saveBorrow(saveBook("Pending Fine Summary", 1, 1), "alice", LocalDate.now(), 10.0);
+        Borrow paid = saveBorrow(saveBook("Paid Fine Summary", 1, 1), "alice", LocalDate.now(), 15.0);
+        pending.setReturned(true);
+        pending.setReturnDate(LocalDate.now());
+        borrowRepository.save(pending);
+        paid.setReturned(true);
+        paid.setFinePaid(true);
+        borrowRepository.save(paid);
+
+        assertEquals(10.0, borrowService.getTotalFine("alice"));
+        assertEquals(pending.getId(), paymentService.getPendingReturnedFines().stream()
+                .map(Borrow::getId).findFirst().orElseThrow());
+    }
+
+    @Test
+    void zeroFineDoesNotRequireOrRecordPayment() {
+        Book book = saveBook("No Fine Return", 1, 0);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now(), 0);
+        borrowService.returnBookAsAdmin(borrow.getId());
+
+        assertThrows(CustomException.class, () -> paymentService.recordFinePayment(borrow.getId(), "CASH", "admin"));
+        assertEquals(0, paymentRepository.count());
+        assertFalse(borrowRepository.findById(borrow.getId()).orElseThrow().isFinePaid());
+    }
+
+    @Test
+    void softDeleteRejectsBookWithActiveBorrowAndPendingReservation() {
+        Book borrowedBook = saveBook("Cannot Delete Active Borrow", 1, 0);
+        saveBorrow(borrowedBook, "alice", LocalDate.now().plusDays(4), 0);
+        assertThrows(CustomException.class, () -> bookService.deleteBook(borrowedBook.getId()));
+        assertTrue(bookRepository.findById(borrowedBook.getId()).orElseThrow().isActive());
+
+        Book reservedBook = saveBook("Cannot Delete Pending Reservation", 1, 0);
+        reservationService.reserveBook("bob", reservedBook.getId());
+        assertThrows(CustomException.class, () -> bookService.deleteBook(reservedBook.getId()));
+        assertTrue(bookRepository.findById(reservedBook.getId()).orElseThrow().isActive());
+    }
+
+    @Test
+    void softDeletePreservesHistoryAndHidesBookFromNormalOperations() {
+        saveUser("alice");
+        Book book = saveBook("Soft Deleted Book", 1, 1);
+        Borrow history = saveBorrow(book, "alice", LocalDate.now().minusDays(2), 10.0);
+        history.setReturned(true);
+        history.setFinePaid(true);
+        history.setReturnDate(LocalDate.now());
+        borrowRepository.save(history);
+        Payment oldPayment = new Payment();
+        oldPayment.setBorrow(history);
+        oldPayment.setUsername("alice");
+        oldPayment.setAmount(10.0);
+        oldPayment.setPaymentMethod("CASH");
+        oldPayment.setPaymentStatus("RECORDED");
+        oldPayment.setPaymentDate(LocalDate.now());
+        oldPayment.setRecordedBy("admin");
+        paymentRepository.save(oldPayment);
+
+        bookService.deleteBook(book.getId());
+
+        assertFalse(bookRepository.findById(book.getId()).orElseThrow().isActive());
+        assertTrue(bookService.getAllBooks().stream().noneMatch(candidate -> candidate.getId().equals(book.getId())));
+        assertThrows(CustomException.class, () -> bookService.getBookById(book.getId()));
+        assertEquals(1, borrowRepository.findByUsername("alice").size());
+        assertEquals(1, paymentRepository.findByUsername("alice").size());
+        assertThrows(CustomException.class, () -> reservationService.reserveBook("alice", book.getId()));
+        assertThrows(CustomException.class, () -> borrowService.borrowBook(borrowRequest(book, "alice")));
     }
 
     @Test
@@ -208,7 +437,10 @@ class BusinessLogicIntegrationTests {
     }
 
     @Test
-    void returningBookFulfillsNextReservationAndKeepsStockAndBorrowRecordsConsistent() {
+    void returningBookLeavesReservationsPendingAndDoesNotCreateAnotherBorrow() {
+        saveUser("alice");
+        saveUser("bob");
+        saveUser("carol");
         Book book = saveBook("Fulfillment", 1, 0);
         Borrow original = saveBorrow(book, "original", LocalDate.now().plusDays(5), 0);
         Reservation first = reservationService.reserveBook("alice", book.getId());
@@ -217,15 +449,57 @@ class BusinessLogicIntegrationTests {
         borrowService.returnBook(original.getId(), "original");
 
         assertTrue(borrowRepository.findById(original.getId()).orElseThrow().isReturned());
+        assertEquals("PENDING", reservationRepository.findById(first.getId()).orElseThrow().getStatus());
+        assertEquals("PENDING", reservationRepository.findById(second.getId()).orElseThrow().getStatus());
+        assertEquals(1, reservationRepository.findById(first.getId()).orElseThrow().getQueuePosition());
+        assertEquals(2, reservationRepository.findById(second.getId()).orElseThrow().getQueuePosition());
+        assertTrue(borrowRepository.findByUsername("alice").isEmpty());
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertThrows(CustomException.class, () -> borrowService.borrowBook(borrowRequest(book, "carol")));
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertTrue(borrowRepository.findByUsername("carol").isEmpty());
+    }
+
+    @Test
+    void adminIssuedReservationUsesNormalBorrowRulesAndFulfilsOnlyAfterSuccess() {
+        saveUser("alice");
+        saveUser("bob");
+        Book book = saveBook("Admin Reservation Issue", 1, 0);
+        Borrow original = saveBorrow(book, "original", LocalDate.now().plusDays(5), 0);
+        Reservation first = reservationService.reserveBook("alice", book.getId());
+        Reservation second = reservationService.reserveBook("bob", book.getId());
+
+        borrowService.returnBook(original.getId(), "original");
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertEquals("PENDING", reservationRepository.findById(first.getId()).orElseThrow().getStatus());
+
+        Borrow issued = reservationService.issueReservedBook(first.getId());
+
+        assertEquals("alice", issued.getUsername());
+        assertEquals(LocalDate.now().plusDays(14), issued.getDueDate());
         Reservation fulfilled = reservationRepository.findById(first.getId()).orElseThrow();
         assertEquals("FULFILLED", fulfilled.getStatus());
         assertNotNull(fulfilled.getFulfilledDate());
-        Borrow assignedBorrow = borrowRepository.findByUsername("alice").stream()
-                .filter(borrow -> borrow.getBook().getId().equals(book.getId()) && !borrow.isReturned())
-                .findFirst().orElseThrow();
-        assertEquals(LocalDate.now().plusDays(14), assignedBorrow.getDueDate());
         assertEquals(1, reservationRepository.findById(second.getId()).orElseThrow().getQueuePosition());
         assertEquals(0, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void failedReservationIssueLeavesReservationAndInventoryUnchanged() {
+        User alice = saveUser("alice");
+        Book book = saveBook("Failed Reservation Issue", 1, 0);
+        Borrow original = saveBorrow(book, "original", LocalDate.now().plusDays(5), 0);
+        Reservation pending = reservationService.reserveBook("alice", book.getId());
+
+        borrowService.returnBook(original.getId(), "original");
+        alice.setActive(false);
+        userRepository.save(alice);
+
+        assertThrows(CustomException.class, () -> reservationService.issueReservedBook(pending.getId()));
+
+        assertEquals("PENDING", reservationRepository.findById(pending.getId()).orElseThrow().getStatus());
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertTrue(borrowRepository.findByUsername("alice").isEmpty());
     }
 
     @Test
@@ -246,6 +520,19 @@ class BusinessLogicIntegrationTests {
         } catch (CustomException exception) {
             return false;
         }
+    }
+
+    private void assertLateReturnAssessedFine(int daysLate, double expectedFine) {
+        Book book = saveBook("Late Return " + daysLate + " Days", 2, 1);
+        Borrow borrow = saveBorrow(book, "alice", LocalDate.now().minusDays(daysLate), 0);
+
+        Borrow returned = borrowService.returnBookAsAdmin(borrow.getId());
+
+        assertTrue(returned.isReturned());
+        assertEquals(LocalDate.now(), returned.getReturnDate());
+        assertEquals(expectedFine, returned.getFineAmount());
+        assertFalse(returned.isFinePaid());
+        assertEquals(2, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
     }
 
     private boolean attemptReturn(Long borrowId, CountDownLatch ready, CountDownLatch start)

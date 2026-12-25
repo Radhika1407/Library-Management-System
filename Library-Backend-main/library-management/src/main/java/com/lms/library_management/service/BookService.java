@@ -16,4 +16,5 @@ public interface BookService {
     List<Book> getBooksByGenreRecursive(Long genreId);
     void deleteBook(Long id);
     List<Book> searchByAuthor(String author);
+    List<Book> searchCatalog(String title, String author, String isbn, Long genreId);
 }

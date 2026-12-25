@@ -3,11 +3,13 @@ package com.lms.library_management.service;
 import com.lms.library_management.dto.*;
 import com.lms.library_management.entity.Book;
 import com.lms.library_management.entity.Borrow;
-import com.lms.library_management.entity.Payment;
+import com.lms.library_management.entity.Role;
+import com.lms.library_management.entity.Reservation;
+import com.lms.library_management.entity.User;
 import com.lms.library_management.exception.CustomException;
 import com.lms.library_management.repository.BookRepository;
 import com.lms.library_management.repository.BorrowRepository;
-import com.lms.library_management.repository.PaymentRepository;
+import com.lms.library_management.repository.ReservationRepository;
 import com.lms.library_management.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,37 +26,85 @@ public class BorrowServiceImpl implements BorrowService {
 
     private final BorrowRepository borrowRepository;
     private final BookRepository bookRepository;
-    private final PaymentRepository paymentRepository;
+    private final ReservationRepository reservationRepository;
     private final UserRepository userRepository;
-    private final ReservationService reservationService;
 
     public BorrowServiceImpl(BorrowRepository borrowRepository, BookRepository bookRepository,
-                             PaymentRepository paymentRepository, UserRepository userRepository,
-                             ReservationService reservationService)
+                             ReservationRepository reservationRepository,
+                             UserRepository userRepository)
     {
         this.borrowRepository=borrowRepository;
         this.bookRepository=bookRepository;
-        this.paymentRepository=paymentRepository;
+        this.reservationRepository=reservationRepository;
         this.userRepository=userRepository;
-        this.reservationService = reservationService;
     }
 
     @Override
     @Transactional
     public Borrow borrowBook(BorrowDTO dto)
     {
+        return createBorrow(dto, null);
+    }
+
+    @Override
+    @Transactional
+    public Borrow borrowReservedBook(Long reservationId) {
+        Reservation snapshot = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new CustomException("Reservation not found"));
+        if (snapshot.getBook() == null || snapshot.getUsername() == null) {
+            throw new CustomException("Reservation is missing its book or user");
+        }
+
+        BorrowDTO dto = new BorrowDTO();
+        dto.setBookId(snapshot.getBook().getId());
+        dto.setUserName(snapshot.getUsername());
+        return createBorrow(dto, reservationId);
+    }
+
+    private Borrow createBorrow(BorrowDTO dto, Long reservationId) {
         if (dto.getBookId() == null || dto.getUserName() == null || dto.getUserName().isBlank()) {
             throw new CustomException("Book and user are required");
         }
 
-        userRepository.findByUsernameForUpdate(dto.getUserName())
+        User borrower = userRepository.findByUsernameForUpdate(dto.getUserName())
                 .orElseThrow(() -> new CustomException("User not found"));
+
+        if (!borrower.isActive()) {
+            throw new CustomException("Selected user is inactive");
+        }
+        if (borrower.getRole() != Role.USER) {
+            throw new CustomException("Books can only be issued to USER accounts");
+        }
 
         Book book = bookRepository.findByIdForUpdate(dto.getBookId())
                 .orElseThrow(() -> new CustomException("Book not found"));
 
         if (!book.isActive()) {
             throw new CustomException("This book is not available");
+        }
+
+        List<Reservation> pendingQueue = List.of();
+        Reservation reservation = null;
+        if (reservationId == null) {
+            if (reservationRepository.countByBookAndStatus(book, "PENDING") > 0) {
+                throw new CustomException("Pending reservations must be issued in queue order");
+            }
+        } else {
+            reservation = reservationRepository.findByIdForUpdate(reservationId)
+                    .orElseThrow(() -> new CustomException("Reservation not found"));
+            if (!"PENDING".equals(reservation.getStatus())) {
+                throw new CustomException("Only pending reservations can be issued");
+            }
+            if (!reservation.getUsername().equals(dto.getUserName())
+                    || !reservation.getBook().getId().equals(book.getId())) {
+                throw new CustomException("Reservation does not match the selected user and book");
+            }
+            pendingQueue = reservationRepository
+                    .findByBookAndStatusOrderByQueuePositionAscIdAsc(book, "PENDING");
+            normalizeQueue(pendingQueue);
+            if (pendingQueue.isEmpty() || !pendingQueue.get(0).getId().equals(reservationId)) {
+                throw new CustomException("Only the first pending reservation can be issued");
+            }
         }
 
         List<Borrow> borrows = borrowRepository.findByUsername(dto.getUserName());
@@ -106,17 +156,47 @@ public class BorrowServiceImpl implements BorrowService {
         System.out.println("Top Users: " + topUsers);
         System.out.println("Current User: " + dto.getUserName());
         System.out.println("Borrow Limit: " + baseLimit);
-        return borrowRepository.save(borrow);
+        Borrow savedBorrow = borrowRepository.save(borrow);
+
+        if (reservation != null) {
+            reservation.setStatus("FULFILLED");
+            reservation.setFulfilledDate(LocalDate.now());
+            reservationRepository.save(reservation);
+            normalizeQueue(pendingQueue.subList(1, pendingQueue.size()));
+        }
+        return savedBorrow;
+    }
+
+    private void normalizeQueue(List<Reservation> queue) {
+        for (int index = 0; index < queue.size(); index++) {
+            Reservation reservation = queue.get(index);
+            int correctPosition = index + 1;
+            if (reservation.getQueuePosition() != correctPosition) {
+                reservation.setQueuePosition(correctPosition);
+                reservationRepository.save(reservation);
+            }
+        }
     }
 
     @Override
-    @Transactional(noRollbackFor = CustomException.class)
+    @Transactional
     public Borrow returnBook(Long borrowId, String username) {
+
+        return returnBookInternal(borrowId, username);
+    }
+
+    @Override
+    @Transactional
+    public Borrow returnBookAsAdmin(Long borrowId) {
+        return returnBookInternal(borrowId, null);
+    }
+
+    private Borrow returnBookInternal(Long borrowId, String username) {
 
         Borrow borrow = borrowRepository.findByIdForUpdate(borrowId)
                 .orElseThrow(() -> new CustomException("Borrow not found"));
 
-        if (!borrow.getUsername().equals(username)) {
+        if (username != null && !borrow.getUsername().equals(username)) {
             throw new CustomException("You can only return your own borrow records");
         }
 
@@ -129,25 +209,9 @@ public class BorrowServiceImpl implements BorrowService {
             throw new CustomException("Borrow record has no due date");
         }
 
-        if (!borrow.isFinePaid()) {
-            long daysLate = Math.max(0, java.time.temporal.ChronoUnit.DAYS
-                    .between(borrow.getDueDate(), today));
-            if (daysLate > 0) {
-                double calculatedFine = daysLate * FINE_PER_DAY;
-                if (Double.compare(borrow.getFineAmount(), calculatedFine) != 0) {
-                    borrow.setFineAmount(calculatedFine);
-                    borrowRepository.save(borrow);
-                }
-                throw new CustomException(
-                        "Fine of Rs." + calculatedFine + " is pending. Please pay fine first, then return."
-                );
-            }
-            if (borrow.getFineAmount() > 0) {
-                throw new CustomException(
-                        "Fine of Rs." + borrow.getFineAmount() + " is pending. Please pay fine first."
-                );
-            }
-        }
+        long daysLate = Math.max(0, java.time.temporal.ChronoUnit.DAYS
+                .between(borrow.getDueDate(), today));
+        double calculatedFine = daysLate * FINE_PER_DAY;
 
         Book book = bookRepository.findByIdForUpdate(borrow.getBook().getId())
                 .orElseThrow(() -> new CustomException("Book not found"));
@@ -157,12 +221,11 @@ public class BorrowServiceImpl implements BorrowService {
         book.setAvailableCopies(book.getAvailableCopies() + 1);
         bookRepository.save(book);
 
+        borrow.setFineAmount(calculatedFine);
         borrow.setReturned(true);
         borrow.setReturnDate(today);
 
         borrowRepository.save(borrow);
-
-        reservationService.processQueue(book.getId());
 
         return borrow;
     }
@@ -170,6 +233,11 @@ public class BorrowServiceImpl implements BorrowService {
     @Override
     public List<Borrow> getUserBorrowedBooks(String username) {
         return borrowRepository.findByUsernameAndReturnedFalse(username);
+    }
+
+    @Override
+    public List<Borrow> getUserBorrowHistory(String username) {
+        return borrowRepository.findByUsername(username);
     }
 
     @Override
@@ -182,6 +250,7 @@ public class BorrowServiceImpl implements BorrowService {
         List<Borrow> borrows = borrowRepository.findByUsername(username);
 
         return borrows.stream()
+                .filter(b -> !b.isFinePaid())
                 .mapToDouble(Borrow::getFineAmount)
                 .sum();
     }
@@ -211,12 +280,23 @@ public class BorrowServiceImpl implements BorrowService {
 
         List<Borrow> borrows = borrowRepository.findByUsername(username);
 
+        return toBorrowResponseDtos(borrows);
+    }
+
+    @Override
+    public List<BorrowResponseDTO> getActiveBorrowHistory() {
+        return toBorrowResponseDtos(borrowRepository.findByReturnedFalse());
+    }
+
+    private List<BorrowResponseDTO> toBorrowResponseDtos(List<Borrow> borrows) {
         return borrows.stream().map(b -> {
             BorrowResponseDTO dto = new BorrowResponseDTO();
+            dto.setId(b.getId());
             dto.setBookTitle(b.getBook().getTitle());
             dto.setUsername(b.getUsername());
             dto.setBorrowDate(b.getBorrowDate().toString());
             dto.setDueDate(b.getDueDate().toString());
+            dto.setReturnDate(b.getReturnDate() == null ? null : b.getReturnDate().toString());
             dto.setReturned(b.isReturned());
             dto.setFineAmount(b.getFineAmount());
             dto.setFineStatus(b.getFineStatus());
@@ -349,44 +429,5 @@ public class BorrowServiceImpl implements BorrowService {
     }
 
 
-    @Override
-    @Transactional
-    public Borrow payFine(Long borrowId) {
-
-        Borrow borrow = borrowRepository.findByIdForUpdate(borrowId)
-                .orElseThrow(() -> new CustomException("Borrow not found"));
-
-        if (borrow.isFinePaid()) {
-            throw new CustomException("Fine already paid");
-        }
-
-        if (borrow.getDueDate() != null && borrow.getDueDate().isBefore(LocalDate.now())) {
-            long daysLate = java.time.temporal.ChronoUnit.DAYS
-                    .between(borrow.getDueDate(), LocalDate.now());
-            borrow.setFineAmount(daysLate * FINE_PER_DAY);
-        }
-
-        if (borrow.getFineAmount() <= 0) {
-            throw new CustomException("No fine to pay");
-        }
-
-        if (paymentRepository.findByBorrowId(borrowId).isPresent()) {
-            throw new CustomException("Payment already recorded for this borrow");
-        }
-
-        borrow.setFinePaid(true);
-        Borrow paidBorrow = borrowRepository.save(borrow);
-
-        Payment payment = new Payment();
-        payment.setBorrow(paidBorrow);
-        payment.setUsername(paidBorrow.getUsername());
-        payment.setAmount(paidBorrow.getFineAmount());
-        payment.setPaymentMethod("CASH");
-        payment.setPaymentStatus("RECORDED");
-        payment.setPaymentDate(LocalDate.now());
-        paymentRepository.save(payment);
-
-        return paidBorrow;
-    }
 }
 

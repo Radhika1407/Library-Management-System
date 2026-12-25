@@ -64,6 +64,7 @@ export default function UserDashboard() {
 
   const [searchKeyword, setSearchKeyword] = useState('')
   const [searchAuthor, setSearchAuthor] = useState('')
+  const [searchIsbn, setSearchIsbn] = useState('')
   const [selectedGenre, setSelectedGenre] = useState('')
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500) }
@@ -91,7 +92,7 @@ export default function UserDashboard() {
     try {
       if (section === 'home') {
         const [mb, fine, res] = await Promise.all([
-          api.get(`/borrow/user/${username}`),
+          api.get('/borrow/history'),
           api.get(`/borrow/fine/${username}`),
           api.get(`/reservations/user/${username}`),
         ])
@@ -103,7 +104,7 @@ export default function UserDashboard() {
         const [b, g] = await Promise.all([api.get('/books'), api.get('/genres')])
         setBooks(b.data); setGenres(g.data)
       } else if (section === 'myBorrows') {
-        const r = await api.get(`/borrow/user/${username}`)
+        const r = await api.get('/borrow/history')
         setMyBorrows(r.data)
       } else if (section === 'reservations') {
         const r = await api.get(`/reservations/user/${username}`)
@@ -114,7 +115,7 @@ export default function UserDashboard() {
           api.get(`/payments/user/${username}`),
         ])
         setMyFine(f.data); setPayments(p.data)
-        const mb = await api.get(`/borrow/user/${username}`)
+        const mb = await api.get('/borrow/history')
         setAllBorrows(mb.data)
       } else if (section === 'reviews') {
         const r = await api.get(`/reviews/user/${username}`)
@@ -135,20 +136,6 @@ export default function UserDashboard() {
     return () => clearTimeout(timeout)
   }, [active, load])
 
-  const handleBorrow = async (bookId) => {
-    try {
-      await api.post('/borrow', { bookId, userName: username })
-      showToast('Book borrowed successfully'); load('browse')
-    } catch (e) { showToast(e.response?.data || 'Error') }
-  }
-
-  const handleReturn = async (borrowId) => {
-    try {
-      await api.post(`/borrow/return/${borrowId}`)
-      showToast('Book returned successfully'); load('myBorrows')
-    } catch (e) { showToast(e.response?.data || 'Error') }
-  }
-
   const handleReserve = async (bookId) => {
     try {
       await api.post(`/reservations/reserve?username=${username}&bookId=${bookId}`)
@@ -157,16 +144,10 @@ export default function UserDashboard() {
   }
 
   const handleCancelReservation = async (resId) => {
+    if (!window.confirm('Cancel this pending reservation?')) return
     try {
       await api.post(`/reservations/cancel/${resId}?username=${username}`)
       showToast('Reservation cancelled'); load('reservations')
-    } catch (e) { showToast(e.response?.data || 'Error') }
-  }
-
-  const handlePayFine = async (borrowId, method) => {
-    try {
-      await api.post(`/payments/pay-fine/${borrowId}?paymentMethod=${method}`)
-      showToast('Cash payment recorded'); setModal(null); load('fines')
     } catch (e) { showToast(e.response?.data || 'Error') }
   }
 
@@ -196,13 +177,14 @@ export default function UserDashboard() {
   const handleSearch = async () => {
     setLoading(true)
     try {
-      let r
-      if (searchKeyword) r = await api.get(`/books/search?keyword=${searchKeyword}`)
-      else if (searchAuthor) r = await api.get(`/books/search/author?author=${searchAuthor}`)
-      else if (selectedGenre) r = await api.get(`/books/genre/${selectedGenre}`)
-      else r = await api.get('/books')
+      const r = await api.get('/books/search', { params: {
+        keyword: searchKeyword.trim() || undefined,
+        author: searchAuthor.trim() || undefined,
+        isbn: searchIsbn.trim() || undefined,
+        genreId: selectedGenre || undefined,
+      } })
       setBooks(r.data)
-    } catch { showToast('Search failed') }
+    } catch (e) { showToast('Search failed: ' + (e.response?.data || e.message)) }
     setLoading(false)
   }
 
@@ -300,9 +282,6 @@ export default function UserDashboard() {
                       </div>
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                         {b.fineAmount > 0 && !b.finePaid && <Badge text={`₹${b.fineAmount} fine`} type="danger" />}
-                        <button style={{ ...S.btnPrimary, display: 'flex', alignItems: 'center', gap: '5px' }} onClick={() => handleReturn(b.id)}>
-                          <Icon name="return" size={11} color="#fff" /> Return
-                        </button>
                       </div>
                     </div>
                   )
@@ -321,7 +300,7 @@ export default function UserDashboard() {
                 <div style={{ flex: 2, minWidth: '160px' }}>
                   <label style={S.label}>Title</label>
                   <input placeholder="Search by title..." value={searchKeyword}
-                    onChange={e => { setSearchKeyword(e.target.value); setSearchAuthor(''); setSelectedGenre('') }}
+                    onChange={e => setSearchKeyword(e.target.value)}
                     style={{ ...S.input, marginBottom: 0 }}
                     onKeyDown={e => e.key === 'Enter' && handleSearch()}
                   />
@@ -329,7 +308,15 @@ export default function UserDashboard() {
                 <div style={{ flex: 2, minWidth: '160px' }}>
                   <label style={S.label}>Author</label>
                   <input placeholder="Search by author..." value={searchAuthor}
-                    onChange={e => { setSearchAuthor(e.target.value); setSearchKeyword(''); setSelectedGenre('') }}
+                    onChange={e => setSearchAuthor(e.target.value)}
+                    style={{ ...S.input, marginBottom: 0 }}
+                    onKeyDown={e => e.key === 'Enter' && handleSearch()}
+                  />
+                </div>
+                <div style={{ flex: 1.5, minWidth: '150px' }}>
+                  <label style={S.label}>ISBN</label>
+                  <input placeholder="Search by ISBN..." value={searchIsbn}
+                    onChange={e => setSearchIsbn(e.target.value)}
                     style={{ ...S.input, marginBottom: 0 }}
                     onKeyDown={e => e.key === 'Enter' && handleSearch()}
                   />
@@ -337,7 +324,7 @@ export default function UserDashboard() {
                 <div style={{ flex: 1, minWidth: '130px' }}>
                   <label style={S.label}>Genre</label>
                   <select value={selectedGenre}
-                    onChange={e => { setSelectedGenre(e.target.value); setSearchKeyword(''); setSearchAuthor('') }}
+                    onChange={e => setSelectedGenre(e.target.value)}
                     style={{ ...S.input, marginBottom: 0, cursor: 'pointer' }}
                   >
                     <option value="">All Genres</option>
@@ -348,7 +335,7 @@ export default function UserDashboard() {
                   <Icon name="search" size={12} color="#fff" /> Search
                 </button>
                 <button style={S.btnSecondary} onClick={async () => {
-                  setSearchKeyword(''); setSearchAuthor(''); setSelectedGenre('')
+                  setSearchKeyword(''); setSearchAuthor(''); setSearchIsbn(''); setSelectedGenre('')
                   const r = await api.get('/books'); setBooks(r.data)
                 }}>Clear</button>
               </div>
@@ -377,10 +364,9 @@ export default function UserDashboard() {
                     </div>
                     <div style={{ marginTop: 'auto' }}>
                       {b.availableCopies > 0 ? (
-                        <button style={{ ...S.btnPrimary, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                          onClick={() => handleBorrow(b.id)}>
-                          <Icon name="book-open" size={12} color="#fff" /> Borrow
-                        </button>
+                        <div style={{ width: '100%', textAlign: 'center', padding: '9px 12px', borderRadius: '7px', background: T.primaryLight, color: T.primary, fontSize: '12px', fontWeight: '600' }}>
+                          Available · Ask the librarian to issue
+                        </div>
                       ) : (
                         <button style={{ ...S.btnSecondary, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                           onClick={() => handleReserve(b.id)}>
@@ -401,7 +387,7 @@ export default function UserDashboard() {
           <div style={S.card}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead><tr>
-                {['Book','Borrow Date','Due Date','Status','Fine','Action'].map(h => <th key={h} style={S.th}>{h}</th>)}
+                {['Book','Issue Date','Due Date','Return Date','Status','Fine'].map(h => <th key={h} style={S.th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {myBorrows.map(b => {
@@ -413,6 +399,7 @@ export default function UserDashboard() {
                       <td style={{ ...S.td, color: isOverdue ? T.danger : T.text, fontWeight: isOverdue ? '600' : '400', fontSize: '12px' }}>
                         {b.dueDate}
                       </td>
+                      <td style={{ ...S.td, fontSize: '12px' }}>{b.returnDate || '—'}</td>
                       <td style={S.td}>
                         <Badge text={b.returned ? 'Returned' : isOverdue ? 'Overdue' : 'Active'} type={b.returned ? 'success' : isOverdue ? 'danger' : 'info'} />
                       </td>
@@ -425,17 +412,10 @@ export default function UserDashboard() {
                           : <span style={{ color: T.textLight, fontSize: '12px' }}>—</span>
                         }
                       </td>
-                      <td style={S.td}>
-                        {!b.returned && (
-                          <button style={{ ...S.btnSecondary, display: 'flex', alignItems: 'center', gap: '5px' }} onClick={() => handleReturn(b.id)}>
-                            <Icon name="return" size={11} color={T.primary} /> Return
-                          </button>
-                        )}
-                      </td>
                     </tr>
                   )
                 })}
-                {myBorrows.length === 0 && <tr><td colSpan={6}><EmptyState msg="No borrows yet" /></td></tr>}
+                {myBorrows.length === 0 && <tr><td colSpan={6}><EmptyState msg="No borrowing history yet" /></td></tr>}
               </tbody>
             </table>
           </div>
@@ -522,12 +502,11 @@ export default function UserDashboard() {
                       <div style={{ fontWeight: '600', fontSize: '13px', color: T.text }}>{b.book?.title}</div>
                       <div style={{ fontSize: '11px', color: T.textMuted, marginTop: '2px' }}>Due: {b.dueDate}</div>
                     </div>
-                    <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       <span style={{ fontWeight: '700', color: T.danger, fontSize: '14px' }}>₹{b.fineAmount}</span>
-                      <button style={{ ...S.btnPrimary, display: 'flex', alignItems: 'center', gap: '5px' }}
-                        onClick={() => setModal({ type: 'payFine', borrowId: b.id, amount: b.fineAmount })}>
-                        <Icon name="credit-card" size={11} color="#fff" /> Pay Now
-                      </button>
+                      <span style={{ fontSize: '11px', color: T.textMuted, maxWidth: '280px' }}>
+                        Pay CASH or an external ONLINE payment, then ask a librarian to verify and record it.
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -541,7 +520,7 @@ export default function UserDashboard() {
               </div>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead><tr>
-                  {['Amount','Method','Status','Date'].map(h => <th key={h} style={S.th}>{h}</th>)}
+                  {['Amount','Method','Status','Date','Recorded By'].map(h => <th key={h} style={S.th}>{h}</th>)}
                 </tr></thead>
                 <tbody>
                   {payments.map(p => (
@@ -550,9 +529,10 @@ export default function UserDashboard() {
                       <td style={S.td}><Badge text={p.paymentMethod} type="info" /></td>
                       <td style={S.td}><Badge text={p.paymentStatus} type={['SUCCESS', 'RECORDED'].includes(p.paymentStatus) ? 'success' : 'danger'} /></td>
                       <td style={{ ...S.td, fontSize: '12px', color: T.textMuted }}>{p.paymentDate}</td>
+                      <td style={{ ...S.td, fontSize: '12px' }}>{p.recordedBy || '—'}</td>
                     </tr>
                   ))}
-                  {payments.length === 0 && <tr><td colSpan={4}><EmptyState msg="No payment history" /></td></tr>}
+                  {payments.length === 0 && <tr><td colSpan={5}><EmptyState msg="No payment history" /></td></tr>}
                 </tbody>
               </table>
             </div>
@@ -594,7 +574,7 @@ export default function UserDashboard() {
                       </td>
                     </tr>
                   ))}
-                  {myReviews.length === 0 && <tr><td colSpan={5}><EmptyState msg="No reviews yet. Borrow and return a book to leave a review." /></td></tr>}
+                  {myReviews.length === 0 && <tr><td colSpan={5}><EmptyState msg="No reviews yet. You can review a book after a librarian records its return." /></td></tr>}
                 </tbody>
               </table>
             </div>
@@ -659,23 +639,6 @@ export default function UserDashboard() {
       </div>
 
       {/* ─── MODALS ─── */}
-      {modal?.type === 'payFine' && (
-        <Modal title="Record Fine Payment" onClose={() => setModal(null)} onSubmit={() => handlePayFine(modal.borrowId, 'CASH')} submitLabel="Record Cash Payment">
-          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-            <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: T.dangerBg, border: `1px solid #fecaca`, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
-              <Icon name="credit-card" size={20} color={T.danger} />
-            </div>
-            <div style={{ fontSize: '24px', fontWeight: '700', color: T.danger, letterSpacing: '-0.02em' }}>₹{modal.amount}</div>
-            <div style={{ fontSize: '12px', color: T.textMuted, marginTop: '4px' }}>Cash is recorded locally. Online payments are not processed by this app.</div>
-          </div>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <div style={{ width: '100%', padding: '12px', borderRadius: '9px', border: `2px solid ${T.primary}`, background: T.primaryLight, fontWeight: '600', color: T.primary, fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' }}>
-              <Icon name="dollar" size={13} color={T.primary} /> Cash
-            </div>
-          </div>
-        </Modal>
-      )}
-
       {modal?.type === 'addReview' && (
         <Modal title="Write a Review" onClose={() => setModal(null)} onSubmit={handleSubmitReview} submitLabel="Submit Review">
           <div style={{ marginBottom: '14px' }}>

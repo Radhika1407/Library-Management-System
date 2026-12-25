@@ -24,11 +24,14 @@ public class Payment {
     // How much was paid
     private double amount;
 
-    // CASH is recorded locally; online or gateway verification is not implemented.
+    // CASH or manually verified external ONLINE payment method.
     private String paymentMethod;
 
-    // RECORDED means the cash payment was recorded by the library system.
+    // RECORDED means the librarian has verified and entered the payment.
     private String paymentStatus;
+
+    @Column(name = "recorded_by")
+    private String recordedBy;
 
     // When payment was made
     private LocalDate paymentDate;

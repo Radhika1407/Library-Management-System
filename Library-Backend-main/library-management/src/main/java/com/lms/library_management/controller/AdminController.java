@@ -5,7 +5,9 @@ import com.lms.library_management.entity.Book;
 import com.lms.library_management.entity.Borrow;
 import com.lms.library_management.service.BookService;
 import com.lms.library_management.service.BorrowService;
+import com.lms.library_management.service.PaymentService;
 import org.springframework.web.bind.annotation.*;
+import java.security.Principal;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -19,10 +21,12 @@ public class AdminController {
 
     private final BookService bookService;
     private final BorrowService borrowService;
+    private final PaymentService paymentService;
 
-    public AdminController(BookService bookService,BorrowService borrowService)
+    public AdminController(BookService bookService, BorrowService borrowService, PaymentService paymentService)
     {   this.bookService=bookService;
         this.borrowService=borrowService;
+        this.paymentService=paymentService;
     }
 
     @GetMapping("/dashboard")
@@ -52,6 +56,11 @@ public class AdminController {
         return "Book deleted (soft)";
     }
 
+    @PostMapping("/pay-fine/{borrowId}")
+    public Borrow payFine(@PathVariable Long borrowId, @RequestParam String paymentMethod, Principal principal) {
+        return paymentService.recordFinePayment(borrowId, paymentMethod, principal.getName()).getBorrow();
+    }
+
     @GetMapping("/books")
     public List<Book> getAllBooks() {
         return bookService.getAllBooks();
@@ -60,6 +69,11 @@ public class AdminController {
     @GetMapping("/borrow/history")
     public List<BorrowResponseDTO> getUserHistory(@RequestParam String username) {
         return borrowService.getBorrowHistory(username);
+    }
+
+    @GetMapping("/borrow/active")
+    public List<BorrowResponseDTO> getActiveBorrowings() {
+        return borrowService.getActiveBorrowHistory();
     }
 
     @GetMapping("/top-readers")
@@ -89,8 +103,4 @@ public class AdminController {
         return borrowService.getOverdueDetails(username, book, sortBy);
     }
 
-    @PostMapping("/pay-fine/{borrowId}")
-    public Borrow payFine(@PathVariable Long borrowId) {
-        return borrowService.payFine(borrowId);
-    }
 }

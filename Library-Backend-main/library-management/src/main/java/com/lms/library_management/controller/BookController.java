@@ -39,12 +39,15 @@ public class BookController {
     @GetMapping("/genre/{genreId}")
     public List<Book> getBooksByGenre(@PathVariable Long genreId)
     {
-        return bookService.getBooksByGenre((genreId));
+        return bookService.getBooksByGenreRecursive(genreId);
     }
 
     @GetMapping("/search")
-    public List<Book> searchBooks(@RequestParam String keyword) {
-        return bookService.searchBooks(keyword);
+    public List<Book> searchBooks(@RequestParam(required = false) String keyword,
+                                  @RequestParam(required = false) String author,
+                                  @RequestParam(required = false) String isbn,
+                                  @RequestParam(required = false) Long genreId) {
+        return bookService.searchCatalog(keyword, author, isbn, genreId);
     }
 
     @GetMapping("/books/genre-recursive/{genreId}")

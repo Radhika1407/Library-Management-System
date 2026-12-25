@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 public class PaymentServiceImpl implements PaymentService {
@@ -25,18 +26,22 @@ public class PaymentServiceImpl implements PaymentService {
 
     @Override
     @Transactional
-    public Payment payFine(Long borrowId, String paymentMethod, String username) {
+    public Payment recordFinePayment(Long borrowId, String paymentMethod, String recordedBy) {
 
         // Step 1 - Find the borrow record
         Borrow borrow = borrowRepository.findByIdForUpdate(borrowId)
                 .orElseThrow(() -> new CustomException("Borrow record not found"));
 
-        if (!borrow.getUsername().equals(username)) {
-            throw new CustomException("You can only pay fines for your own borrow records");
+        String normalizedMethod = paymentMethod == null ? "" : paymentMethod.trim().toUpperCase(Locale.ROOT);
+        if (!"CASH".equals(normalizedMethod) && !"ONLINE".equals(normalizedMethod)) {
+            throw new CustomException("Payment method must be CASH or ONLINE");
+        }
+        if (recordedBy == null || recordedBy.isBlank()) {
+            throw new CustomException("Admin identity is required to record payment");
         }
 
-        if (!"CASH".equalsIgnoreCase(paymentMethod == null ? "" : paymentMethod.trim())) {
-            throw new CustomException("Only locally recorded cash payments are supported");
+        if (!borrow.isReturned()) {
+            throw new CustomException("The book must be physically returned before paying its fine");
         }
 
         // Step 2 - Check if fine exists
@@ -49,31 +54,24 @@ public class PaymentServiceImpl implements PaymentService {
             throw new CustomException("Fine already paid for this borrow");
         }
 
-        if (borrow.getDueDate() != null && borrow.getDueDate().isBefore(LocalDate.now())) {
-            long daysLate = java.time.temporal.ChronoUnit.DAYS
-                    .between(borrow.getDueDate(), LocalDate.now());
-            borrow.setFineAmount(daysLate * BorrowServiceImpl.FINE_PER_DAY);
-        }
-
         // Step 4 - Check if payment already exists
         paymentRepository.findByBorrowId(borrowId).ifPresent(p -> {
             throw new CustomException("Payment already recorded for this borrow");
         });
 
-        // Step 5 - Mark borrow as fine paid
-        borrow.setFinePaid(true);
-        borrowRepository.save(borrow);
-
-        // Step 6 - Create payment record
+        // The assessed fine is authoritative; callers cannot supply a different amount.
         Payment payment = new Payment();
         payment.setBorrow(borrow);
         payment.setUsername(borrow.getUsername());
         payment.setAmount(borrow.getFineAmount());
-        payment.setPaymentMethod("CASH");
+        payment.setPaymentMethod(normalizedMethod);
         payment.setPaymentStatus("RECORDED");
         payment.setPaymentDate(LocalDate.now());
+        payment.setRecordedBy(recordedBy);
 
-        return paymentRepository.save(payment);
+        borrow.setFinePaid(true);
+        borrowRepository.save(borrow);
+        return paymentRepository.saveAndFlush(payment);
     }
 
     @Override
@@ -84,6 +82,11 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     public List<Payment> getAllPayments() {
         return paymentRepository.findAll();
+    }
+
+    @Override
+    public List<Borrow> getPendingReturnedFines() {
+        return borrowRepository.findByReturnedTrueAndFinePaidFalseAndFineAmountGreaterThanOrderByReturnDateAscIdAsc(0);
     }
 
     @Override

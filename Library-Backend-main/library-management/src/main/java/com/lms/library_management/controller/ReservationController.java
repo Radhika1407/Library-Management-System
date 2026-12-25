@@ -1,6 +1,7 @@
 package com.lms.library_management.controller;
 
 import com.lms.library_management.entity.Reservation;
+import com.lms.library_management.entity.Borrow;
 import com.lms.library_management.service.ReservationService;
 import org.springframework.web.bind.annotation.*;
 import java.security.Principal;
@@ -33,10 +34,22 @@ public class ReservationController {
         return reservationService.cancelReservation(reservationId, principal.getName());
     }
 
+    // Admin cancels any pending reservation while the student endpoint keeps its ownership check.
+    @PostMapping("/admin/cancel/{reservationId}")
+    public Reservation adminCancelReservation(@PathVariable Long reservationId) {
+        return reservationService.cancelReservationAsAdmin(reservationId);
+    }
+
     // See queue for a book
     @GetMapping("/queue/{bookId}")
     public List<Reservation> getQueue(@PathVariable Long bookId) {
         return reservationService.getQueueForBook(bookId);
+    }
+
+    // Admin physically issues an available copy to the first pending reservation.
+    @PostMapping("/issue/{reservationId}")
+    public Borrow issueReservation(@PathVariable Long reservationId) {
+        return reservationService.issueReservedBook(reservationId);
     }
 
     // User sees their reservations

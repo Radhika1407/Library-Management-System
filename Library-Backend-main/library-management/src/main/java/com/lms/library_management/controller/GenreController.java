@@ -1,8 +1,9 @@
 package com.lms.library_management.controller;
 
 
-import com.lms.library_management.entity.Genre;
-import com.lms.library_management.repository.GenreRepository;
+import com.lms.library_management.dto.GenreRequestDTO;
+import com.lms.library_management.dto.GenreResponseDTO;
+import com.lms.library_management.service.GenreService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -11,20 +12,25 @@ import java.util.List;
 @RequestMapping("/genres")
 public class GenreController {
 
-    private final GenreRepository genreRepository;
-    public GenreController(GenreRepository genreRepository){
-        this.genreRepository=genreRepository;
+    private final GenreService genreService;
+    public GenreController(GenreService genreService){
+        this.genreService=genreService;
     }
 
     @PostMapping
-    public Genre createGenre(@RequestBody Genre genre)
+    public GenreResponseDTO createGenre(@RequestBody GenreRequestDTO request)
     {
-        return genreRepository.save(genre);
+        return genreService.create(request);
     }
 
     @GetMapping
-    public List<Genre> getAllGenres()
+    public List<GenreResponseDTO> getAllGenres()
     {
-        return genreRepository.findAll();
+        return genreService.findAll();
+    }
+
+    @PutMapping("/{id}")
+    public GenreResponseDTO updateGenre(@PathVariable Long id, @RequestBody GenreRequestDTO request) {
+        return genreService.update(id, request);
     }
 }

@@ -20,21 +20,27 @@ public class BorrowController {
     }
 
     @PostMapping
-    public Borrow borrowBook(@RequestBody BorrowDTO dto, Principal principal)
+    public Borrow borrowBook(@RequestBody BorrowDTO dto)
     {
-        dto.setUserName(principal.getName());
+        // This endpoint is admin-only. userName is the selected student, validated by the service.
         return borrowService.borrowBook(dto);
     }
 
     @PostMapping("/return/{id}")
-    public Borrow returnBook(@PathVariable Long id, Principal principal)
+    public Borrow returnBook(@PathVariable Long id)
     {
-        return borrowService.returnBook(id, principal.getName());
+        // This endpoint is admin-only; the librarian may return any student's loan.
+        return borrowService.returnBookAsAdmin(id);
     }
 
     @GetMapping("/user/{username}")
     public List<Borrow> getUserBooks(@PathVariable String username, Principal principal) {
         return borrowService.getUserBorrowedBooks(principal.getName());
+    }
+
+    @GetMapping("/history")
+    public List<Borrow> getUserBorrowHistory(Principal principal) {
+        return borrowService.getUserBorrowHistory(principal.getName());
     }
     @GetMapping("/overdue")
     public List<Borrow> getOverdueBooks() {

@@ -4,12 +4,16 @@ import NotificationBell from '../../components/NotificationBell'
 import { T, S } from '../../components/styles'
 import { Badge, Toast, Modal, EmptyState, Spinner } from '../../components/shared'
 import api from '../../services/api'
+import AdminCirculationSections from './AdminCirculationSections'
 
 const NAV = [
   { key: 'dashboard', label: 'Dashboard',   icon: 'grid' },
   { key: 'books',     label: 'Books',        icon: 'book' },
   { key: 'genres',    label: 'Genres',       icon: 'tag' },
   { key: 'users',     label: 'Users',        icon: 'users' },
+  { key: 'issue',     label: 'Issue Book',   icon: 'book-open' },
+  { key: 'returns',   label: 'Return Books',  icon: 'refresh' },
+  { key: 'reservations', label: 'Reservations', icon: 'clock' },
   { key: 'borrows',   label: 'Borrows',      icon: 'refresh' },
   { key: 'overdue',   label: 'Overdue',      icon: 'alert' },
   { key: 'payments',  label: 'Payments',     icon: 'credit-card' },
@@ -60,8 +64,15 @@ export default function AdminDashboard() {
   const [genres, setGenres] = useState([])
   const [users, setUsers] = useState([])
   const [borrows, setBorrows] = useState([])
+  const [activeBorrowings, setActiveBorrowings] = useState([])
+  const [reservationRows, setReservationRows] = useState([])
+  const [issueStudent, setIssueStudent] = useState('')
+  const [issueBook, setIssueBook] = useState('')
+  const [reservationBook, setReservationBook] = useState('')
+  const [actionBusy, setActionBusy] = useState(false)
   const [overdue, setOverdue] = useState([])
   const [payments, setPayments] = useState([])
+  const [pendingFines, setPendingFines] = useState([])
   const [topReaders, setTopReaders] = useState([])
   const [topBooks, setTopBooks] = useState([])
   const [topRatedBooks, setTopRatedBooks] = useState([])
@@ -75,6 +86,10 @@ export default function AdminDashboard() {
   }, [borrowUsername, overdueFilter, paymentUser])
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000) }
+  const errorMessage = (error) => {
+    const response = error.response?.data
+    return typeof response === 'string' ? response : response?.message || error.message || 'Please try again.'
+  }
 
   const load = useCallback(async (section) => {
     setLoading(true)
@@ -94,10 +109,29 @@ export default function AdminDashboard() {
       } else if (section === 'users') {
         const r = await api.get('/users/admin/all'); setUsers(r.data)
       } else if (section === 'borrows') {
+        const [activeRows, allUsers] = await Promise.all([
+          api.get('/admin/borrow/active'),
+          api.get('/users/admin/all'),
+        ])
+        setActiveBorrowings(activeRows.data); setUsers(allUsers.data)
         if (filtersRef.current.borrowUsername.trim()) {
-          const r = await api.get(`/admin/borrow/history?username=${filtersRef.current.borrowUsername}`)
+          const r = await api.get('/admin/borrow/history', { params: { username: filtersRef.current.borrowUsername.trim() } })
           setBorrows(r.data)
         } else setBorrows([])
+      } else if (section === 'issue') {
+        const [u, b] = await Promise.all([api.get('/users/admin/all'), api.get('/admin/books')])
+        setUsers(u.data); setBooks(b.data)
+      } else if (section === 'returns') {
+        const [r, u] = await Promise.all([api.get('/admin/borrow/active'), api.get('/users/admin/all')])
+        setActiveBorrowings(r.data); setUsers(u.data)
+      } else if (section === 'reservations') {
+        const [b, u] = await Promise.all([api.get('/admin/books'), api.get('/users/admin/all')])
+        setBooks(b.data); setUsers(u.data)
+        const queues = await Promise.all(b.data.filter(book => book.active).map(async book => {
+          const response = await api.get(`/reservations/queue/${book.id}`)
+          return response.data
+        }))
+        setReservationRows(queues.flat())
       } else if (section === 'overdue') {
         const p = new URLSearchParams()
         if (filtersRef.current.overdueFilter.username) p.append('username', filtersRef.current.overdueFilter.username)
@@ -105,8 +139,15 @@ export default function AdminDashboard() {
         if (filtersRef.current.overdueFilter.sortBy) p.append('sortBy', filtersRef.current.overdueFilter.sortBy)
         const r = await api.get(`/admin/overdue?${p}`); setOverdue(r.data)
       } else if (section === 'payments') {
-        const url = filtersRef.current.paymentUser.trim() ? `/payments/user/${filtersRef.current.paymentUser}` : '/payments/admin/all'
-        const r = await api.get(url); setPayments(r.data)
+        const usernameFilter = filtersRef.current.paymentUser.trim()
+        const [r, pending] = await Promise.all([
+          api.get('/payments/admin/all', { params: usernameFilter ? { username: usernameFilter } : {} }),
+          api.get('/payments/admin/pending-fines'),
+        ])
+        setPayments(r.data)
+        setPendingFines(usernameFilter
+          ? pending.data.filter(borrow => borrow.username.toLowerCase().includes(usernameFilter.toLowerCase()))
+          : pending.data)
       } else if (section === 'reviews') {
         const r = await api.get('/reviews/top-rated'); setTopRatedBooks(r.data)
       } else if (section === 'reports') {
@@ -128,6 +169,86 @@ export default function AdminDashboard() {
     return () => clearTimeout(timeout)
   }, [active, load])
 
+  const refreshBorrowingViews = async () => {
+    await load('issue')
+    await load('returns')
+    await load('borrows')
+    await load('reservations')
+    await load('dashboard')
+  }
+
+  const handleIssueBook = async () => {
+    const student = users.find(user => user.username === issueStudent && user.active && user.role === 'USER')
+    const book = books.find(item => String(item.id) === issueBook && item.active && item.availableCopies > 0)
+    if (!student || !book || actionBusy) return
+    if (!window.confirm(`Issue â€œ${book.title}â€ to ${student.name} (@${student.username})?`)) return
+    setActionBusy(true)
+    try {
+      const response = await api.post('/borrow', { bookId: book.id, userName: student.username })
+      showToast(`Issued to ${student.username}. Due ${response.data.dueDate}.`)
+      setIssueBook('')
+      await refreshBorrowingViews()
+    } catch (error) {
+      showToast('Could not issue book: ' + errorMessage(error))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleAdminReturn = async (borrowing) => {
+    const student = users.find(user => user.username === borrowing.username)
+    if (actionBusy || borrowing.returned) return
+    if (!window.confirm(`Confirm physical return of â€œ${borrowing.bookTitle}â€ from ${student?.name || borrowing.username}?`)) return
+    setActionBusy(true)
+    try {
+      const response = await api.post(`/borrow/return/${borrowing.id}`)
+      const fineText = response.data.fineAmount > 0 ? ` Fine: ₹${response.data.fineAmount}.` : ''
+      showToast(`Return recorded.${fineText}`)
+      await refreshBorrowingViews()
+    } catch (error) {
+      showToast('Could not record return: ' + errorMessage(error))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleIssueReservation = async (reservation) => {
+    if (actionBusy) return
+    const queue = reservationRows.filter(row => row.book?.id === reservation.book?.id && row.status === 'PENDING')
+      .sort((a, b) => a.queuePosition - b.queuePosition || a.id - b.id)
+    if (queue[0]?.id !== reservation.id) {
+      showToast('Only the first pending reservation can be issued.')
+      return
+    }
+    const student = users.find(user => user.username === reservation.username)
+    if (!window.confirm(`Issue â€œ${reservation.book?.title}â€ to ${student?.name || reservation.username}?`)) return
+    setActionBusy(true)
+    try {
+      const response = await api.post(`/reservations/issue/${reservation.id}`)
+      showToast(`Reservation issued to ${response.data.username}. Due ${response.data.dueDate}.`)
+      await refreshBorrowingViews()
+    } catch (error) {
+      showToast('Could not issue reservation: ' + errorMessage(error))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleAdminCancelReservation = async (reservation) => {
+    if (actionBusy || reservation.status !== 'PENDING') return
+    if (!window.confirm(`Cancel the pending reservation for ${reservation.username} on â€œ${reservation.book?.title}â€?`)) return
+    setActionBusy(true)
+    try {
+      await api.post(`/reservations/admin/cancel/${reservation.id}`)
+      showToast('Reservation cancelled.')
+      await load('reservations')
+    } catch (error) {
+      showToast('Could not cancel reservation: ' + errorMessage(error))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
   const handleAddBook = async () => {
     try {
       await api.post('/admin/book', { ...form, genreId: Number(form.genreId), totalCopies: Number(form.totalCopies), availableCopies: Number(form.totalCopies) })
@@ -145,10 +266,17 @@ export default function AdminDashboard() {
     try { await api.delete(`/admin/book/${id}`); showToast('Book deleted'); load('books') }
     catch (e) { showToast(e.response?.data || 'Error') }
   }
-  const handleAddGenre = async () => {
+  const handleSaveGenre = async () => {
     try {
-      await api.post('/genres', { name: form.name, parentId: form.parentId ? Number(form.parentId) : null })
-      showToast('Genre added successfully'); setModal(null); setForm({}); load('genres')
+      const request = { name: form.name, parentId: form.parentId ? Number(form.parentId) : null }
+      if (form.id) {
+        await api.put(`/genres/${form.id}`, request)
+        showToast('Genre updated successfully')
+      } else {
+        await api.post('/genres', request)
+        showToast('Genre added successfully')
+      }
+      setModal(null); setForm({}); load('genres')
     } catch (e) { showToast(e.response?.data || 'Error') }
   }
   const handleDeactivateUser = async (uname) => {
@@ -156,9 +284,16 @@ export default function AdminDashboard() {
     try { await api.delete(`/users/admin/deactivate/${uname}`); showToast('User deactivated'); load('users') }
     catch (e) { showToast(e.response?.data || 'Error') }
   }
-  const handlePayFine = async (borrowId) => {
-    try { await api.post(`/admin/pay-fine/${borrowId}`); showToast('Fine marked as paid'); load('overdue') }
-    catch (e) { showToast(e.response?.data || 'Error') }
+  const handlePayFine = async (borrowId, paymentMethod) => {
+    if (actionBusy) return
+    setActionBusy(true)
+    try {
+      await api.post(`/admin/pay-fine/${borrowId}`, null, { params: { paymentMethod } })
+      showToast(`${paymentMethod} payment recorded`)
+      setModal(null)
+      await load('payments')
+    } catch (error) { showToast(errorMessage(error)) }
+    finally { setActionBusy(false) }
   }
 
   const activeNav = NAV.find(n => n.key === active)
@@ -183,7 +318,28 @@ export default function AdminDashboard() {
 
         {loading && <Spinner />}
 
-        {/* ─── DASHBOARD ─── */}
+        {!loading && ['issue', 'returns', 'reservations'].includes(active) && (
+          <AdminCirculationSections
+            active={active}
+            users={users}
+            books={books}
+            activeBorrowings={activeBorrowings}
+            reservations={reservationRows}
+            issueStudent={issueStudent}
+            setIssueStudent={setIssueStudent}
+            issueBook={issueBook}
+            setIssueBook={setIssueBook}
+            reservationBook={reservationBook}
+            setReservationBook={setReservationBook}
+            actionBusy={actionBusy}
+            onIssueBook={handleIssueBook}
+            onReturn={handleAdminReturn}
+            onIssueReservation={handleIssueReservation}
+            onCancelReservation={handleAdminCancelReservation}
+          />
+        )}
+
+        {/* â”€â”€â”€ DASHBOARD â”€â”€â”€ */}
         {!loading && active === 'dashboard' && stats && (
           <div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: '14px', marginBottom: '22px' }}>
@@ -266,7 +422,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── BOOKS ─── */}
+        {/* â”€â”€â”€ BOOKS â”€â”€â”€ */}
         {!loading && active === 'books' && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginBottom: '14px' }}>
@@ -287,7 +443,7 @@ export default function AdminDashboard() {
                       <td style={{ ...S.td, fontWeight: '600', color: T.text }}>{b.title}</td>
                       <td style={S.td}>{b.author}</td>
                       <td style={{ ...S.td, color: T.textMuted, fontFamily: 'monospace', fontSize: '11px' }}>{b.isbn}</td>
-                      <td style={S.td}>{b.genre?.name || '—'}</td>
+                      <td style={S.td}>{b.genre?.name || 'â€”'}</td>
                       <td style={S.td}>{b.totalCopies}</td>
                       <td style={S.td}>
                         <Badge text={b.availableCopies} type={b.availableCopies > 0 ? 'success' : 'danger'} />
@@ -315,7 +471,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── GENRES ─── */}
+        {/* â”€â”€â”€ GENRES â”€â”€â”€ */}
         {!loading && active === 'genres' && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
@@ -326,23 +482,29 @@ export default function AdminDashboard() {
             </div>
             <div style={S.card}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                <thead><tr>{['ID','Name','Parent Genre'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+                <thead><tr>{['ID','Name','Parent Genre','Actions'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
                 <tbody>
                   {genres.map(g => (
                     <tr key={g.id}>
                       <td style={{ ...S.td, color: T.textMuted, fontSize: '12px' }}>{g.id}</td>
                       <td style={{ ...S.td, fontWeight: '600' }}>{g.name}</td>
-                      <td style={S.td}>{g.parent?.name || <span style={{ color: T.textLight, fontSize: '12px' }}>Root</span>}</td>
+                      <td style={S.td}>{g.parentName || <span style={{ color: T.textLight, fontSize: '12px' }}>Root</span>}</td>
+                      <td style={S.td}>
+                        <button style={S.btnSecondary} onClick={() => {
+                          setForm({ id: g.id, name: g.name, parentId: g.parentId ? String(g.parentId) : '' })
+                          setModal({ type: 'editGenre' })
+                        }}>Edit</button>
+                      </td>
                     </tr>
                   ))}
-                  {genres.length === 0 && <tr><td colSpan={3}><EmptyState msg="No genres configured" /></td></tr>}
+                  {genres.length === 0 && <tr><td colSpan={4}><EmptyState msg="No genres configured" /></td></tr>}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        {/* ─── USERS ─── */}
+        {/* â”€â”€â”€ USERS â”€â”€â”€ */}
         {!loading && active === 'users' && (
           <div style={S.card}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -356,7 +518,7 @@ export default function AdminDashboard() {
                     <td style={{ ...S.td, fontWeight: '600' }}>{u.name}</td>
                     <td style={{ ...S.td, fontFamily: 'monospace', fontSize: '12px', color: T.textMuted }}>{u.username}</td>
                     <td style={S.td}>{u.email}</td>
-                    <td style={S.td}>{u.phone || '—'}</td>
+                    <td style={S.td}>{u.phone || 'â€”'}</td>
                     <td style={S.td}><Badge text={u.role} type={u.role === 'ADMIN' ? 'purple' : 'info'} /></td>
                     <td style={{ ...S.td, color: T.textMuted, fontSize: '12px' }}>{u.joinedDate}</td>
                     <td style={S.td}><Badge text={u.active ? 'Active' : 'Inactive'} type={u.active ? 'success' : 'danger'} /></td>
@@ -373,7 +535,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── BORROWS ─── */}
+        {/* â”€â”€â”€ BORROWS â”€â”€â”€ */}
         {!loading && active === 'borrows' && (
           <div>
             <div style={{ ...S.card, marginBottom: '14px' }}>
@@ -398,18 +560,20 @@ export default function AdminDashboard() {
               <div style={S.card}>
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead><tr>
-                    {['Book Title','Username','Borrow Date','Due Date','Returned','Fine (₹)','Fine Status'].map(h => <th key={h} style={S.th}>{h}</th>)}
+                    {['Book Title','Student','Issue Date','Due Date','Return Date','Status','Fine','Fine Status','Action'].map(h => <th key={h} style={S.th}>{h}</th>)}
                   </tr></thead>
                   <tbody>
-                    {borrows.map((b, i) => (
-                      <tr key={i}>
+                    {borrows.map(b => (
+                      <tr key={b.id}>
                         <td style={{ ...S.td, fontWeight: '600' }}>{b.bookTitle}</td>
-                        <td style={S.td}>{b.username}</td>
+                        <td style={S.td}>{users.find(user => user.username === b.username)?.name || b.username}<div style={{ fontSize: '11px', color: T.textMuted }}>@{b.username}</div></td>
                         <td style={{ ...S.td, fontSize: '12px' }}>{b.borrowDate}</td>
                         <td style={{ ...S.td, fontSize: '12px' }}>{b.dueDate}</td>
+                        <td style={{ ...S.td, fontSize: '12px' }}>{b.returnDate || 'â€”'}</td>
                         <td style={S.td}><Badge text={b.returned ? 'Returned' : 'Active'} type={b.returned ? 'success' : 'warning'} /></td>
                         <td style={{ ...S.td, fontWeight: '700', color: b.fineAmount > 0 ? T.danger : T.success }}>₹{b.fineAmount}</td>
                         <td style={S.td}><Badge text={b.fineStatus} type={b.fineStatus === 'PAID' ? 'success' : b.fineStatus === 'PENDING' ? 'danger' : 'default'} /></td>
+                        <td style={S.td}>{!b.returned && <button style={S.btnPrimary} disabled={actionBusy} onClick={() => handleAdminReturn(b)}>Return</button>}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -428,7 +592,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── OVERDUE ─── */}
+        {/* â”€â”€â”€ OVERDUE â”€â”€â”€ */}
         {!loading && active === 'overdue' && (
           <div>
             <div style={{ ...S.card, marginBottom: '14px' }}>
@@ -467,7 +631,7 @@ export default function AdminDashboard() {
             <div style={S.card}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead><tr>
-                  {['Username','Book Title','Due Date','Days Overdue','Fine (₹)','Action'].map(h => <th key={h} style={S.th}>{h}</th>)}
+                  {['Username','Book Title','Due Date','Days Overdue','Estimated Fine (₹)','Payment'].map(h => <th key={h} style={S.th}>{h}</th>)}
                 </tr></thead>
                 <tbody>
                   {overdue.map((o, i) => (
@@ -477,12 +641,7 @@ export default function AdminDashboard() {
                       <td style={{ ...S.td, fontSize: '12px' }}>{o.dueDate}</td>
                       <td style={S.td}><Badge text={`${o.daysLate} days`} type="danger" /></td>
                       <td style={{ ...S.td, fontWeight: '700', color: T.danger }}>₹{o.fine}</td>
-                      <td style={S.td}>
-                        <button style={{ ...S.btnSuccess, display: 'flex', alignItems: 'center', gap: '5px' }}
-                          onClick={() => handlePayFine(o.borrowId)}>
-                          <Icon name="check" size={11} color="#065f46" /> Mark Paid
-                        </button>
-                      </td>
+                      <td style={S.td}><span style={{ color: T.textMuted }}>Record after return</span></td>
                     </tr>
                   ))}
                   {overdue.length === 0 && <tr><td colSpan={6}><EmptyState msg="No overdue items found" /></td></tr>}
@@ -492,7 +651,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── PAYMENTS ─── */}
+        {/* â”€â”€â”€ PAYMENTS â”€â”€â”€ */}
         {!loading && active === 'payments' && (
           <div>
             <div style={{ ...S.card, marginBottom: '14px' }}>
@@ -505,10 +664,35 @@ export default function AdminDashboard() {
                 <button style={S.btnPrimary} onClick={() => load('payments')}>Search</button>
               </div>
             </div>
+            <div style={{ ...S.card, marginBottom: '14px' }}>
+              <h3 style={{ margin: '0 0 12px', fontSize: '13px', color: T.text }}>Returned books with unpaid fines</h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '650px' }}>
+                  <thead><tr>{['Student','Book','Return Date','Fine Due','Action'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {pendingFines.map(borrow => (
+                      <tr key={borrow.id}>
+                        <td style={S.td}>{borrow.username}</td>
+                        <td style={S.td}>{borrow.book?.title}</td>
+                        <td style={S.td}>{borrow.returnDate}</td>
+                        <td style={{ ...S.td, fontWeight: '700', color: T.danger }}>₹{borrow.fineAmount}</td>
+                        <td style={S.td}>
+                          <button style={S.btnPrimary} disabled={actionBusy} onClick={() => {
+                            setForm({ paymentMethod: 'CASH' })
+                            setModal({ type: 'recordFinePayment', borrowId: borrow.id, amount: borrow.fineAmount, username: borrow.username, bookTitle: borrow.book?.title })
+                          }}>Record Payment</button>
+                        </td>
+                      </tr>
+                    ))}
+                    {pendingFines.length === 0 && <tr><td colSpan={5}><EmptyState msg="No returned books have unpaid fines" /></td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
             <div style={S.card}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead><tr>
-                  {['ID','Username','Amount (₹)','Method','Status','Date'].map(h => <th key={h} style={S.th}>{h}</th>)}
+                  {['ID','Username','Amount (₹)','Method','Status','Date','Recorded By'].map(h => <th key={h} style={S.th}>{h}</th>)}
                 </tr></thead>
                 <tbody>
                   {payments.map(p => (
@@ -519,16 +703,17 @@ export default function AdminDashboard() {
                       <td style={S.td}><Badge text={p.paymentMethod} type="info" /></td>
                       <td style={S.td}><Badge text={p.paymentStatus} type={['SUCCESS', 'RECORDED'].includes(p.paymentStatus) ? 'success' : 'danger'} /></td>
                       <td style={{ ...S.td, fontSize: '12px', color: T.textMuted }}>{p.paymentDate}</td>
+                      <td style={{ ...S.td, fontSize: '12px' }}>{p.recordedBy || '—'}</td>
                     </tr>
                   ))}
-                  {payments.length === 0 && <tr><td colSpan={6}><EmptyState msg="No payment records found" /></td></tr>}
+                  {payments.length === 0 && <tr><td colSpan={7}><EmptyState msg="No payment records found" /></td></tr>}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        {/* ─── REVIEWS ─── */}
+        {/* â”€â”€â”€ REVIEWS â”€â”€â”€ */}
         {!loading && active === 'reviews' && (
           <div>
             <div style={S.card}>
@@ -564,7 +749,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ─── REPORTS ─── */}
+        {/* â”€â”€â”€ REPORTS â”€â”€â”€ */}
         {!loading && active === 'reports' && (
           <div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
@@ -624,7 +809,7 @@ export default function AdminDashboard() {
                   {[
                     { label: 'Total Overdue Items',  value: overdue.length,                                                                  color: T.danger,   icon: 'book' },
                     { label: 'Total Fines Pending',  value: `₹${overdue.reduce((s, o) => s + o.fine, 0)}`,                                  color: T.warning,  icon: 'dollar' },
-                    { label: 'Average Days Overdue', value: overdue.length ? (overdue.reduce((s, o) => s + o.daysLate, 0) / overdue.length).toFixed(1) + ' days' : '—', color: T.primary, icon: 'clock' },
+                    { label: 'Average Days Overdue', value: overdue.length ? (overdue.reduce((s, o) => s + o.daysLate, 0) / overdue.length).toFixed(1) + ' days' : 'â€”', color: T.primary, icon: 'clock' },
                   ].map(s => (
                     <div key={s.label} style={{
                       flex: 1, minWidth: '160px', padding: '16px 18px', borderRadius: '10px',
@@ -645,7 +830,27 @@ export default function AdminDashboard() {
         )}
       </div>
 
-      {/* ─── MODALS ─── */}
+      {/* â”€â”€â”€ MODALS â”€â”€â”€ */}
+      {modal?.type === 'recordFinePayment' && (
+        <Modal title="Verify and Record Fine Payment" onClose={() => setModal(null)}
+          onSubmit={() => handlePayFine(modal.borrowId, form.paymentMethod || 'CASH')} submitLabel="Record Payment">
+          <div style={{ marginBottom: '14px', color: T.text, fontSize: '13px' }}>
+            <div><strong>Student:</strong> {modal.username}</div>
+            <div style={{ marginTop: '5px' }}><strong>Book:</strong> {modal.bookTitle}</div>
+            <div style={{ marginTop: '8px', fontSize: '20px', fontWeight: '700', color: T.danger }}>Fine due: ₹{modal.amount}</div>
+          </div>
+          <label style={S.label}>Payment method</label>
+          <select style={{ ...S.input, marginBottom: '10px' }} value={form.paymentMethod || 'CASH'}
+            onChange={event => setForm(previous => ({ ...previous, paymentMethod: event.target.value }))}>
+            <option value="CASH">Cash received</option>
+            <option value="ONLINE">External online payment verified</option>
+          </select>
+          <p style={{ margin: 0, color: T.textMuted, fontSize: '12px', lineHeight: 1.5 }}>
+            For ONLINE, record this only after checking the external payment. This application does not process or verify gateway payments.
+          </p>
+        </Modal>
+      )}
+
       {modal?.type === 'addBook' && (
         <Modal title="Add New Book" onClose={() => setModal(null)} onSubmit={handleAddBook} submitLabel="Add Book">
           {['title','author','isbn'].map(f => (
@@ -690,14 +895,14 @@ export default function AdminDashboard() {
         </Modal>
       )}
 
-      {modal?.type === 'addGenre' && (
-        <Modal title="Add Genre" onClose={() => setModal(null)} onSubmit={handleAddGenre} submitLabel="Add Genre">
+      {(modal?.type === 'addGenre' || modal?.type === 'editGenre') && (
+        <Modal title={modal.type === 'editGenre' ? 'Edit Genre' : 'Add Genre'} onClose={() => setModal(null)} onSubmit={handleSaveGenre} submitLabel={modal.type === 'editGenre' ? 'Save Changes' : 'Add Genre'}>
           <label style={S.label}>Genre Name</label>
           <input style={{ ...S.input, marginBottom: '12px' }} placeholder="e.g. Science Fiction" value={form.name || ''} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} />
           <label style={S.label}>Parent Genre <span style={{ color: T.textLight, fontWeight: '400' }}>(optional)</span></label>
           <select style={{ ...S.input, marginBottom: '12px', cursor: 'pointer' }} value={form.parentId || ''} onChange={e => setForm(p => ({ ...p, parentId: e.target.value }))}>
-            <option value="">Root — No parent genre</option>
-            {genres.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+            <option value="">Root â€” No parent genre</option>
+            {genres.filter(g => g.id !== form.id).map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
         </Modal>
       )}

@@ -1,6 +1,7 @@
 package com.lms.library_management.controller;
 
 import com.lms.library_management.entity.Payment;
+import com.lms.library_management.entity.Borrow;
 import com.lms.library_management.service.PaymentService;
 import org.springframework.web.bind.annotation.*;
 import java.security.Principal;
@@ -17,12 +18,12 @@ public class PaymentController {
         this.paymentService = paymentService;
     }
 
-    // Records cash collected by the library; no online payment gateway is integrated.
+    // Admin manually records cash or externally verified online payment.
     @PostMapping("/pay-fine/{borrowId}")
     public Payment payFine(
             @PathVariable Long borrowId,
             @RequestParam String paymentMethod, Principal principal) {
-        return paymentService.payFine(borrowId, paymentMethod, principal.getName());
+        return paymentService.recordFinePayment(borrowId, paymentMethod, principal.getName());
     }
 
     // User sees their payment history
@@ -33,8 +34,14 @@ public class PaymentController {
 
     // Admin sees all payments
     @GetMapping("/admin/all")
-    public List<Payment> getAllPayments() {
-        return paymentService.getAllPayments();
+    public List<Payment> getAllPayments(@RequestParam(required = false) String username) {
+        if (username == null || username.isBlank()) return paymentService.getAllPayments();
+        return paymentService.getPaymentsByUsername(username.trim());
+    }
+
+    @GetMapping("/admin/pending-fines")
+    public List<Borrow> getPendingReturnedFines() {
+        return paymentService.getPendingReturnedFines();
     }
 
     // Get payment details for a specific borrow

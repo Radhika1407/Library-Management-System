@@ -5,6 +5,7 @@ import lombok.Data;
 
 @Entity
 @Data
+@Table(uniqueConstraints = @UniqueConstraint(name = "uk_book_isbn", columnNames = "isbn"))
 @org.hibernate.annotations.Check(constraints = "total_copies >= 0 AND available_copies >= 0 AND available_copies <= total_copies")
 
 public class Book {
@@ -17,6 +18,7 @@ public class Book {
 
     private String author;
 
+    @Column(name = "isbn")
     private String isbn;
 
     private int totalCopies;

@@ -20,8 +20,10 @@ public interface BorrowRepository extends JpaRepository<Borrow,Long> {
     long countByBookAndReturnedFalse(Book book);
     long countByUsernameAndReturnedFalse(String username);
     List<Borrow> findByUsernameAndReturnedFalse(String username);
+    List<Borrow> findByReturnedFalse();
     List<Borrow> findByDueDateBeforeAndReturnedFalse(LocalDate date);
     List<Borrow> findByUsername(String username);
+    List<Borrow> findByReturnedTrueAndFinePaidFalseAndFineAmountGreaterThanOrderByReturnDateAscIdAsc(double fineAmount);
     long countByReturnedFalse();
     long countByDueDateBeforeAndReturnedFalse(LocalDate date);
     List<Borrow> findAll();
